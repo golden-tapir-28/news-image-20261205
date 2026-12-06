@@ -1,97 +1,63 @@
-"""Copy the pre-rendered front page to the output directory.
+#!/usr/bin/env python3
+"""Copy the locally rendered newspaper image to the output directory.
 
-THE WORLD — Saturday 5 December 2026 (news-image-20261205).
-The image was rendered locally by the builder and is shipped in this
-repository as entry.png; this program only validates it and copies it
-to $MAKEFUN_OUTPUT_DIR (default /output) as entry.png.
-
-Standard library only: hashlib, os, shutil, struct, sys.
+Stdlib only: the make.fun grader has no Pillow or Chromium, so the image
+is rendered locally and committed as entry.png. This program only
+validates the PNG and copies it byte-identically.
 """
 
-import hashlib
 import os
-import shutil
 import struct
 import sys
 
-SOURCE = "entry.png"
-MAX_BYTES = 1048576
-EXPECTED_WIDTH = 1024
-EXPECTED_HEIGHT = 1024
-
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+MAX_BYTES = 1 * 1024 * 1024
 
 
-def fail(message):
-    print("error: " + message, file=sys.stderr)
-    sys.exit(1)
+def find_entry():
+    candidates = []
+    bot_dir = os.environ.get("MAKEFUN_BOT_DIR")
+    if bot_dir:
+        candidates.append(os.path.join(bot_dir, "entry.png"))
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates.append(os.path.join(script_dir, "entry.png"))
+    candidates.append(os.path.join(os.getcwd(), "entry.png"))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    raise FileNotFoundError("entry.png not found")
 
 
-def read_png_chunks(data):
-    """Yield (type, payload) for each chunk of a PNG byte string."""
-    pos = len(PNG_MAGIC)
-    while pos < len(data):
-        if pos + 8 > len(data):
-            fail("truncated PNG chunk header")
-        length = struct.unpack(">I", data[pos:pos + 4])[0]
-        ctype = data[pos + 4:pos + 8]
-        end = pos + 8 + length + 4
-        if end > len(data):
-            fail("truncated PNG chunk: " + ctype.decode("latin-1"))
-        yield ctype, data[pos + 8:pos + 8 + length]
-        pos = end
-
-
-def validate_png(data):
-    """Check the bytes are a whole 1024x1024 PNG of at most 1 MiB."""
+def validate(data):
     if len(data) > MAX_BYTES:
-        fail("entry.png is %d bytes, over the 1 MiB limit" % len(data))
-    if len(data) < len(PNG_MAGIC) + 8 or data[:8] != PNG_MAGIC:
-        fail("entry.png does not start with the PNG magic bytes")
-    chunks = list(read_png_chunks(data))
-    if not chunks or chunks[0][0] != b"IHDR":
-        fail("first PNG chunk is not IHDR")
-    if chunks[-1][0] != b"IEND":
-        fail("last PNG chunk is not IEND")
-    # The file must end exactly at IEND: no trailing bytes allowed.
-    pos = len(PNG_MAGIC)
-    for ctype, payload in chunks:
-        pos += 8 + len(payload) + 4
-    if pos != len(data):
-        fail("trailing bytes after the IEND chunk")
-    ihdr = chunks[0][1]
-    if len(ihdr) < 13:
-        fail("IHDR chunk is too short")
-    width, height = struct.unpack(">II", ihdr[:8])
-    if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
-        fail("image is %dx%d, expected 1024x1024" % (width, height))
-    if not any(ctype == b"IDAT" for ctype, _ in chunks):
-        fail("PNG holds no IDAT chunk")
+        raise ValueError("entry.png is over 1 MiB")
+    if data[:8] != PNG_MAGIC:
+        raise ValueError("entry.png has bad PNG magic")
+    if len(data) < 33:
+        raise ValueError("entry.png is too short")
+    if data[12:16] != b"IHDR":
+        raise ValueError("entry.png has no IHDR chunk")
+    width, height = struct.unpack(">II", data[16:24])
+    if (width, height) != (1024, 1024):
+        raise ValueError("entry.png is not 1024x1024")
+    if data[-8:] != b"IEND\xaeB`\x82":
+        raise ValueError("entry.png is missing IEND")
 
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    source_path = os.path.join(here, SOURCE)
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    try:
-        with open(source_path, "rb") as handle:
-            data = handle.read()
-    except OSError as exc:
-        fail("cannot read entry.png: " + str(exc))
-    validate_png(data)
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    if not out_dir:
+        out_dir = sys.argv[1] if len(sys.argv) > 1 else "."
+    path = find_entry()
+    with open(path, "rb") as f:
+        data = f.read()
+    validate(data)
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, "entry.png")
-    try:
-        shutil.copyfile(source_path, out_path)
-    except OSError as exc:
-        fail("cannot write output: " + str(exc))
-    with open(out_path, "rb") as handle:
-        copied = handle.read()
-    if hashlib.sha256(copied).hexdigest() != hashlib.sha256(data).hexdigest():
-        fail("copied file differs from entry.png")
-    print("wrote %s (%d bytes, sha256 %s)"
-          % (out_path, len(data), hashlib.sha256(data).hexdigest()))
+    with open(out_path, "wb") as f:
+        f.write(data)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
